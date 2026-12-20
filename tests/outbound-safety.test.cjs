@@ -260,3 +260,29 @@ test('note editor displays the server-confirmed value immediately, locks saves, 
   button(render(), text.cancelNote).props.onClick();
   assert.equal(nodes(render(), (n) => n.type === 'span')[0].node.props.children, 'đơn KOL - Shopee 123');
 });
+
+test('inbound validates date, aggregates same SKU returns, locks SKU, and forbids operator edits',async()=>{
+  const {action,prisma,balances,rows}=fixture();
+  const locks=[];
+  prisma.$queryRaw=async q=>{locks.push(q.text);return [{sku:'ABC'}]};
+  prisma.location.findUnique=async()=>({id:'main'});
+  prisma.inventoryTransaction.aggregate=async()=>({_sum:{quantity:5}});
+  prisma.inventoryTransaction.count=async()=>0;
+  prisma.inventoryTransaction.groupBy=async()=>rows.filter(r=>r.originalSaleDate).map(r=>({inboundType:r.inboundType,_sum:{quantity:r.quantity}}));
+  const submit=async lines=>{
+    const form=new FormData();
+    form.set('batchKey',require('node:crypto').randomUUID());
+    form.set('linesJson',JSON.stringify(lines));
+    return action.createInboundBatchAction({},form);
+  };
+  const line={kind:'hoan',day:'2026-09-01',quantity:3,productId:'product'};
+  for(const day of ['','9999-12-31','2026-02-30']) assert.equal((await submit([{...line,day}])).status,'error');
+  assert.equal(balances.main,20);
+  assert.equal((await submit([line,{...line,kind:'tra',quantity:2}])).status,'success');
+  assert.equal(balances.main,25);
+  assert.equal(rows.at(-1).originalSaleDate.toISOString().slice(0,10),line.day);
+  assert.match(locks.at(-1),/FOR UPDATE/);
+  assert.equal((await submit([line])).status,'error');
+  assert.equal(balances.main,25);
+  await assert.rejects(action.correctReturn({},new FormData()),/must not require admin/);
+});

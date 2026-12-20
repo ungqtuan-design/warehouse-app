@@ -292,18 +292,18 @@ export async function getInboundRows() {
     },
     select: {
       id: true,
-      quantity: true,
+      inboundType:true, originalSaleDate:true, quantity: true,
       note: true,
       createdAt: true,
       product: { select: { name: true, supplier: { select: { name: true } } } },
     },
     orderBy: [{ createdAt: "desc" }],
-    take: 20,
+
   });
 
   return transactions.map((transaction) => ({
     id: transaction.id,
-    product: transaction.product.name,
+    kind:transaction.inboundType,day:transaction.originalSaleDate?.toISOString().slice(0,10), product: transaction.product.name,
     supplier: transaction.product.supplier.name,
     quantity: transaction.quantity,
     note: transaction.note ?? "-",

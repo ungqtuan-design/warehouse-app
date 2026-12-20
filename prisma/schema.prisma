@@ -31,6 +31,7 @@ enum UserRole {
 }
 
 model User {
+  edits ReturnEdit[]
   id                  String                 @id @default(cuid())
   username            String                 @unique
   passwordHash        String
@@ -102,7 +103,26 @@ model Location {
   inventoryBalances   InventoryBalance[]
 }
 
+model ReturnEdit {
+  id String @id @default(cuid())
+  transactionId String
+  transaction InventoryTransaction @relation(fields: [transactionId], references: [id])
+  userId String
+  user User @relation(fields: [userId], references: [id])
+  createdAt DateTime @default(now())
+  oldDate DateTime @db.Date
+  newDate DateTime @db.Date
+  oldKind String
+  newKind String
+  reason String
+}
+
 model InventoryTransaction {
+  edits ReturnEdit[]
+  inboundType String?
+  originalSaleDate DateTime? @db.Date
+  receiptKey String? @unique
+  @@index([productId, originalSaleDate])
   id                    String          @id @default(cuid())
   type                  TransactionType
   productId             String

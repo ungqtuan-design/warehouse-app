@@ -47,6 +47,15 @@ export async function GET(request: Request) {
   const { filters } = report;
   const isNet = filters.flow === "CUSTOMER_OUT";
   const isReturns = filters.flow === "RETURNS";
+  if(filters.daily||filters.detail){
+    const name=filters.daily?"gia-von-ngay":filters.saleBasis?"hoan-tra-ngay-xuat":"hoan-tra-ngay-nhap";
+    const metadata=filters.daily?{"Lọc SKU":filters.sku||"Tất cả",[text.accountingUndatedCount]:report.undatedTransactionCount}:{};
+    const data=report.breakdown.map(r=>({...r,...metadata}));
+    return new NextResponse(toCsv(data,[...report.breakdownHeaders,...Object.keys(metadata)]),{headers:{
+      "Content-Type":"text/csv; charset=utf-8","Cache-Control":"private, no-store",
+      "Content-Disposition":'attachment; filename="ke-toan-kho_'+name+'_'+filters.from+'_'+filters.to+'.csv"'
+    }});
+  }
   const flows = {
     CUSTOMER_OUT: { label: text.accountingCustomerFlow, slug: "kho-le-khach" },
     TRANSFER: { label: text.accountingTransferFlow, slug: "kho-tong-kho-le" },
@@ -59,7 +68,7 @@ export async function GET(request: Request) {
   };
   const selection = filters.flow === "RETURNS" ? returnKinds[filters.returnKind] : flows[filters.flow];
   const selectionHeader = isReturns ? text.accountingReturnKind : text.accountingCsvFlow;
-  const quantityHeaders = isNet ? [text.accountingGrossQuantity, text.accountingReturnQuantity, text.accountingNetQuantity]
+  const quantityHeaders = isNet ? [text.accountingGrossQuantity, text.accountingHoanQuantity,text.accountingTraQuantity,text.accountingReturnQuantity, text.accountingNetQuantity]
     : isReturns ? [text.accountingHoanQuantity, text.accountingTraQuantity, text.accountingTotalReturns] : [text.quantity];
   const valueHeaders = isNet ? [text.accountingGrossValue, text.accountingReturnValue, text.accountingNetValue]
     : isReturns ? [text.accountingReturnValue] : [text.accountingTotalValue];
@@ -75,6 +84,7 @@ export async function GET(request: Request) {
     [text.product]: row.name,
     ...(isNet ? {
       [text.accountingGrossQuantity]: row.grossQuantity,
+      [text.accountingHoanQuantity]: row.hoanQuantity,[text.accountingTraQuantity]:row.traQuantity,
       [text.accountingReturnQuantity]: row.returnQuantity,
       [text.accountingNetQuantity]: row.netQuantity,
     } : isReturns ? {
@@ -88,10 +98,10 @@ export async function GET(request: Request) {
       [text.accountingReturnValue]: row.returnValue,
       [text.accountingNetValue]: row.netValue,
     } : isReturns ? { [text.accountingReturnValue]: row.returnValue } : { [text.accountingTotalValue]: row.value }),
-    [text.accountingDateBasis]: (isNet || filters.flow === "TRANSFER") ? text.accountingOutboundDateBasis : text.accountingEntryDateBasis,
+    [text.accountingDateBasis]: (isNet || filters.flow === "TRANSFER") ? text.accountingOutboundDateBasis : filters.saleBasis?"Ngày xuất gốc (phiếu cũ theo ngày nhập)":text.accountingEntryDateBasis,
     [text.accountingUndatedCount]: report.undatedTransactionCount,
   }));
-  const direction = isReturns ? "hoan-tra" : isNet ? "xuat-rong" : filters.mode === "outbound" ? "xuat" : "nhap";
+  const direction = isReturns ? (filters.saleBasis?"hoan-tra-ngay-xuat":"hoan-tra") : isNet ? "xuat-rong" : filters.mode === "outbound" ? "xuat" : "nhap";
   const fileName = `ke-toan-kho_${direction}_${selection.slug}_${filters.from}_${filters.to}.csv`;
 
   return new NextResponse(toCsv(rows, headers), {

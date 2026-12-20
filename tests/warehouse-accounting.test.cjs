@@ -278,7 +278,7 @@ test('page stays Vietnamese with absent or legacy English/dark preferences, incl
     const html = await renderPage(dates, language);
     assert.match(html, /value="CUSTOMER_OUT" selected=""/);
     assert.equal((html.match(/<option /g) || []).length, 2);
-    assert.equal((html.match(/scope="col"/g) || []).length, 9);
+    assert.equal((html.match(/scope="col"/g) || []).length, 10);
     assert.match(html, /Kế toán kho/);
     assert.match(html, /600\.000 ₫/);
     assert.match(html, /overflow-x-auto/);
@@ -321,13 +321,13 @@ async function csvBody(response) {
 }
 
 const viCsvHeaders = 'Loại báo cáo,Luồng,Từ ngày,Đến ngày,SKU,Sản phẩm,Số lượng,Giá vốn hiện tại,Tổng giá trị,Cơ sở ngày,Số dòng chưa xác nhận ngày trong toàn bộ lịch sử';
-const viNetHeaders = 'Loại báo cáo,Luồng,Từ ngày,Đến ngày,SKU,Sản phẩm,Số lượng xuất,Số lượng hoàn/trả,Số lượng xuất ròng,Giá vốn hiện tại,Giá trị xuất,Giá trị hoàn/trả,Giá trị ròng,Cơ sở ngày,Số dòng chưa xác nhận ngày trong toàn bộ lịch sử';
+const viNetHeaders = 'Loại báo cáo,Luồng,Từ ngày,Đến ngày,SKU,Sản phẩm,Số lượng xuất,Số lượng hoàn,Số lượng trả,Số lượng hoàn/trả,Số lượng xuất ròng,Giá vốn hiện tại,Giá trị xuất,Giá trị hoàn/trả,Giá trị ròng,Cơ sở ngày,Số dòng chưa xác nhận ngày trong toàn bộ lịch sử';
 const viReturnHeaders = 'Loại báo cáo,Loại hoàn/trả,Từ ngày,Đến ngày,SKU,Sản phẩm,Số lượng hoàn,Số lượng trả,Tổng hoàn/trả,Giá vốn hiện tại,Giá trị hoàn/trả,Cơ sở ngày,Số dòng chưa xác nhận ngày trong toàn bộ lịch sử';
 const outboundDateMeta = ',Ngày xuất thực tế; dòng cũ theo ngày nhập (giờ Việt Nam),0';
 const entryDateMeta = ',Ngày nhập hệ thống (giờ Việt Nam),0';
 const selections = [
   { mode: 'outbound', flow: 'CUSTOMER_OUT', type: 'Xuất kho', label: 'Kho Lẻ → Khách hàng',
-    data: 'SKU001,Product A,15,0,15,40000.00,600000.00,0.00,600000.00', file: 'xuat-rong_kho-le-khach' },
+    data: 'SKU001,Product A,15,0,0,0,15,40000.00,600000.00,0.00,600000.00', file: 'xuat-rong_kho-le-khach' },
   { mode: 'outbound', flow: 'TRANSFER', type: 'Xuất kho', label: 'Kho Tổng → Kho Lẻ',
     data: 'SKU002,Product B,10,0.10,1.00', file: 'xuat_kho-tong-kho-le' },
   { mode: 'inbound', flow: 'TRANSFER', type: 'Nhập kho', label: 'Kho Tổng → Kho Lẻ',
@@ -354,9 +354,9 @@ for (const selection of selections) {
     assert.equal(boundaries[1].toISOString(), '2026-09-29T17:00:00.000Z');
     const screen = await report.getWarehouseAccountingReport(params);
     const cells = csv.split('\n')[1].split(',');
-    assert.equal(cells[isNet ? 8 : 6], String(screen.totalQuantity));
-    assert.equal(cells[isNet ? 9 : 7], screen.rows[0].costPrice);
-    assert.equal(cells[isNet ? 12 : 8], screen.totalValue);
+    assert.equal(cells[isNet ? 10 : 6], String(screen.totalQuantity));
+    assert.equal(cells[isNet ? 11 : 7], screen.rows[0].costPrice);
+    assert.equal(cells[isNet ? 14 : 8], screen.totalValue);
     assert.equal(JSON.stringify({ transactions, products }), before);
   });
 }
@@ -374,7 +374,7 @@ test('CSV uses the current product cost, preserves exact decimal cents and Vietn
   products[0].name = 'Cà phê, "Đặc biệt"\r\nHộp giấy\rGói lẻ';
   products[0].costPrice = new realPrisma.Prisma.Decimal('1544.01');
   const csv = await csvBody(await exportCsv(report));
-  assert.equal(csv, `${viNetHeaders}\nXuất kho,Kho Lẻ → Khách hàng,2026-09-01,2026-09-29,SKU001,"Cà phê, ""Đặc biệt""\r\nHộp giấy\rGói lẻ",15,0,15,1544.01,23160.15,0.00,23160.15${outboundDateMeta}`);
+  assert.equal(csv, `${viNetHeaders}\nXuất kho,Kho Lẻ → Khách hàng,2026-09-01,2026-09-29,SKU001,"Cà phê, ""Đặc biệt""\r\nHộp giấy\rGói lẻ",15,0,0,0,15,1544.01,23160.15,0.00,23160.15${outboundDateMeta}`);
   assert.doesNotMatch(csv, /₫/);
 });
 
@@ -382,7 +382,7 @@ test('CSV always uses Vietnamese despite legacy preferences; empty reports retai
   const { report } = fixture();
   for (const language of [undefined, 'vi', 'en', 'EN', 'English', 'unsupported-language']) {
     const csv = await csvBody(await exportCsv(report, dates, language));
-    assert.equal(csv, viNetHeaders + '\nXuất kho,Kho Lẻ → Khách hàng,2026-09-01,2026-09-29,SKU001,Product A,15,0,15,40000.00,600000.00,0.00,600000.00' + outboundDateMeta);
+    assert.equal(csv, viNetHeaders + '\nXuất kho,Kho Lẻ → Khách hàng,2026-09-01,2026-09-29,SKU001,Product A,15,0,0,0,15,40000.00,600000.00,0.00,600000.00' + outboundDateMeta);
   }
   const emptyReport = api({ inventoryTransaction: { groupBy: async () => [] }, $queryRaw: async () => [] });
   assert.equal(await csvBody(await exportCsv(emptyReport)), viNetHeaders);
@@ -510,7 +510,7 @@ test('prior-period sale with a current return is included as a negative SKU, inc
   assert.equal(result.totalNetQuantity, 80);
   assert.equal(result.totalNetValue, '3399999.50');
   const csv = await csvBody(await exportCsv(report));
-  assert.match(csv, /SKU002,Product B,0,5,-5,0.10,0.00,0.50,-0.50/);
+  assert.match(csv, /SKU002,Product B,0,0,5,5,-5,0.10,0.00,0.50,-0.50/);
   const html = await renderPage(dates, 'vi', undefined, report);
   assert.match(html, />-5</);
   assert.match(html, />-0,5 ₫</);
@@ -556,15 +556,15 @@ test('supplier report excludes products having only returns/adjustments; wrong l
   assert.equal(transfer.rows[0].id, 'B');
 });
 
-test('net CSV column totals reconcile with the three UI KPIs and show the accounting formula', async () => {
+test('net CSV column totals reconcile with the four UI KPIs and show the accounting formula', async () => {
   const { report } = netFixture();
   const csv = await csvBody(await exportCsv(report));
-  assert.equal(csv, `${viNetHeaders}\nXuất kho,Kho Lẻ → Khách hàng,2026-09-01,2026-09-29,SKU001,Product A,100,15,85,40000.00,4000000.00,600000.00,3400000.00${outboundDateMeta}`);
+  assert.equal(csv, `${viNetHeaders}\nXuất kho,Kho Lẻ → Khách hàng,2026-09-01,2026-09-29,SKU001,Product A,100,10,5,15,85,40000.00,4000000.00,600000.00,3400000.00${outboundDateMeta}`);
   for (const language of [undefined, 'vi', 'en', 'EN', 'English', 'unsupported-language']) {
     const html = await renderPage(dates, language, undefined, report);
     const { uiText: text } = loadUi(language);
     for (const [label, quantity, value] of [[text.accountingGross, 100, '4000000.00'],
-      [text.accountingReturns, 15, '600000.00'], [text.accountingNet, 85, '3400000.00']]) {
+      [text.accountingHoan, 10, '400000.00'],[text.accountingTra,5,'200000.00'], [text.accountingNet, 85, '3400000.00']]) {
       const card = html.split(`<article aria-label="${label}"`)[1].split('</article>')[0];
       assert.ok(card.includes(`>${quantity}</dd>`));
       assert.ok(card.includes(report.formatAccountingMoney(value)));
@@ -664,12 +664,12 @@ test('actual PostgreSQL executes the parameterized classification SELECTs with V
       // VALUES CTEs shadow the table names for this SELECT only. No CREATE,
       // INSERT, seed, local server, credentials or production connection.
       const values = [...query.values];
-      const casts = ['text', 'text', 'integer', 'text', 'text', 'timestamp', 'text'];
+      const casts = ['text', 'text', 'integer', 'text', 'text', 'timestamp', 'text','text','date','text'];
       const fixtures = transactions.map(([id, type, qty, source, destination, created, note]) => {
-        const row = [id, type, qty, source, destination, new Date(created).toISOString(), note ?? null];
+        const row = [id, type, qty, source, destination, new Date(created).toISOString(), note ?? null, null,null,id];
         return `(${row.map((value, index) => { values.push(value); return `$${values.length}::${casts[index]}`; }).join(',')})`;
       });
-      const sql = `WITH "InventoryTransaction" ("productId", type, quantity, "sourceLocationId", "destinationLocationId", "createdAt", note) AS (
+      const sql = `WITH "InventoryTransaction" ("productId", type, quantity, "sourceLocationId", "destinationLocationId", "createdAt", note,"inboundType","originalSaleDate",id) AS (
         VALUES ${fixtures.join(',')}
       ), "Location" (id, code) AS (VALUES ('KHO_TONG', 'KHO_TONG'), ('KHO_LE', 'KHO_LE')),
       ${query.text.replace(/^\s*WITH\s+/, '')}`;
@@ -857,4 +857,38 @@ test('inventory timestamp and filename date use Vietnam midnight independently o
   } finally {
     if (oldTimezone === undefined) delete process.env.TZ; else process.env.TZ = oldTimezone;
   }
+});
+
+test('cross-year receipt reverses sale-day cost only, while receipt and supplier views use physical dates', async ()=>{
+  const {PGlite}=require('@electric-sql/pglite');
+  const db=new PGlite();
+  try{
+    await db.exec(`
+      CREATE TABLE "Location"(id text,code text);
+      INSERT INTO "Location" VALUES ('m','KHO_TONG'),('r','KHO_LE');
+      CREATE TABLE "User"(id text PRIMARY KEY);
+      CREATE TABLE "InventoryTransaction"(id text PRIMARY KEY, type text, "productId" text,quantity integer,
+        "createdAt" timestamp,"outboundDate" date,note text,"sourceLocationId" text,"destinationLocationId" text);
+      INSERT INTO "InventoryTransaction" VALUES ('1','CUSTOMER_OUT','A',10,'2027-01-02','2026-12-31',null,'r',null);
+    `);
+    await db.exec(fs.readFileSync('prisma/sql/return-cogs.sql','utf8'));
+    await db.exec(`INSERT INTO "InventoryTransaction" VALUES
+      ('2','MANUFACTURER_IN','A',3,'2027-01-02 17:00',null,'NCC',null,'m','hoan','2026-12-31','k1'),
+      ('3','MANUFACTURER_IN','A',1,'2027-01-03',null,null,null,'m','tra','2026-12-31','k2'),
+      ('4','MANUFACTURER_IN','A',12,'2027-01-03',null,'Hàng hoàn',null,'m','supplier',null,'k3')`);
+    const {prisma,products}=netFixture();
+    prisma.$queryRaw=async q=>(await db.query(q.text,q.values)).rows;
+    const report=api(prisma);
+    const sale={view:'daily',from:'2026-12-31',to:'2026-12-31'};
+    const receipt={from:'2027-01-03',to:'2027-01-03'};
+    const read=p=>report.getWarehouseAccountingReport(p);
+    assert.equal((await read(sale)).totalNetValue,'240000.00');
+    assert.equal((await read({...receipt,view:'daily'})).totalNetQuantity,0);
+    assert.equal((await read({...receipt,mode:'inbound'})).totalQuantity,12);
+    assert.equal((await read({...receipt,mode:'returns',view:'detail'})).breakdown.length,2);
+    assert.equal((await read({...sale,mode:'returns',basis:'sale',view:'detail'})).totalQuantity,4);
+    products[0].costPrice=new realPrisma.Prisma.Decimal('45000.01');
+    assert.match(await csvBody(await exportCsv(report,sale)),/2026-12-31,10,3,1,6,450000.10,135000.03,45000.01,270000.06/);
+    assert.match(await renderPage(sale,'vi',undefined,report),/270.000,06/);
+  } finally {await db.close()}
 });

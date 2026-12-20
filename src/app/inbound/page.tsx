@@ -1,4 +1,5 @@
-import { InboundBatchEditor } from "@/components/inbound-batch-editor";
+import { formatOutboundDate } from "@/lib/outbound-date";
+import { ReturnEditor, InboundBatchEditor } from "@/components/inbound-batch-editor";
 import { requireUser } from "@/lib/auth";
 import { LocalDateTime } from "@/components/local-date-time";
 import { formatNumber } from "@/lib/format";
@@ -6,7 +7,7 @@ import { uiText as text } from "@/lib/ui";
 import { getInboundProductOptions, getInboundRows } from "@/lib/warehouse-data";
 
 export default async function InboundPage() {
-  await requireUser();
+  const user=await requireUser();
 
   const [inboundRows, products] = await Promise.all([getInboundRows(), getInboundProductOptions()]);
 
@@ -33,25 +34,25 @@ export default async function InboundPage() {
               <tr>
                 <th className="px-4 py-3 font-medium">{text.product}</th>
                 <th className="px-4 py-3 font-medium">{text.supplier}</th>
-                <th className="px-4 py-3 font-medium">{text.quantity}</th>
+                <th className="px-4 py-3 font-medium">Loại nhập</th><th>Ngày xuất gốc</th><th>{text.quantity}</th>
                 <th className="px-4 py-3 font-medium">{text.note}</th>
-                <th className="px-4 py-3 font-medium">Thời điểm nhập (giờ thiết bị)</th>
+                <th className="px-4 py-3 font-medium">Thời điểm nhập (giờ thiết bị)</th><th>Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 bg-white">
               {inboundRows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
+                  <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500">
                     {text.noInboundRows}
                   </td>
                 </tr>
               ) : inboundRows.map((line) => (
                 <tr key={line.id}>
                   <td className="px-4 py-3 font-medium text-slate-900">{line.product}</td>
-                  <td className="px-4 py-3 text-slate-600">{line.supplier}</td>
+                  <td className="px-4 py-3 text-slate-600">{line.supplier}</td><td>{line.kind==="hoan"?"Hàng hoàn":line.kind==="tra"?"Hàng trả":line.kind==="supplier"?"Nhập NCC":"Dữ liệu cũ"}</td><td>{line.day?formatOutboundDate(line.day):"—"}</td>
                   <td className="px-4 py-3 text-slate-700">{formatNumber(line.quantity)}</td>
                   <td className="px-4 py-3 text-slate-600">{line.note}</td>
-                  <td className="px-4 py-3 text-slate-600"><LocalDateTime iso={line.createdAt} /></td>
+                  <td className="px-4 py-3 text-slate-600"><LocalDateTime iso={line.createdAt} /></td><td>{user.role==="ADMIN" && line.day && line.kind && <ReturnEditor id={line.id} kind={line.kind} day={line.day}/>}</td>
                 </tr>
               ))}
             </tbody>

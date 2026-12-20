@@ -59,12 +59,15 @@ const updateSupplierSchema = supplierSchema.extend({
 });
 
 const inboundLineSchema = z.object({
+  kind: z.enum(["supplier","hoan","tra"]),
+  day: z.string(),
   productId: z.string().trim().min(1),
   quantity: z.coerce.number().int().min(1),
   note: z.string().trim().optional(),
 });
 
 const inboundBatchSchema = z.object({
+  key: z.string().uuid(),
   lines: z.array(inboundLineSchema).min(1),
 });
 
@@ -387,6 +390,81 @@ export async function updateSupplierAction(
   };
 }
 
+class ReceiptError extends Error {}
+
+async function capacity(tx: Prisma.TransactionClient, productId: string, date: Date, exclude?: string) {
+  const start = new Date(date.getTime() - 7 * 3600000);
+  const sold = await tx.inventoryTransaction.aggregate({
+    where: { productId, type: "CUSTOMER_OUT", sourceLocation: { code: "KHO_LE" }, destinationLocationId: null,
+      OR: [{ outboundDate: date }, { outboundDate: null, createdAt: { gte: start, lt: new Date(+start + 86400000) } }] },
+    _sum: { quantity: true },
+  });
+  const returned = await tx.inventoryTransaction.groupBy({
+    by: ["inboundType"], where: { productId, originalSaleDate: date, ...(exclude ? { id: { not: exclude } } : {}) },
+    _sum: { quantity: true },
+  });
+  const gross = sold._sum.quantity ?? 0;
+  const hoan = returned.find(r => r.inboundType === "hoan")?._sum.quantity ?? 0;
+  const tra = returned.find(r => r.inboundType === "tra")?._sum.quantity ?? 0;
+  const legacy = await tx.inventoryTransaction.count({where: {type:"MANUFACTURER_IN", inboundType:null, createdAt:{gte:start}}});
+  return { gross, hoan, tra, available: gross - hoan - tra, legacy: legacy > 0 };
+}
+
+export async function lookupReturns(productId: string, day: string) {
+  await requireUser();
+  const date = parseOutboundDate(day);
+  if (!date || typeof productId !== "string" || !productId) return null;
+  return capacity(prisma, productId, date);
+}
+
+// Serialize all receipt and correction checks for a SKU. Under READ COMMITTED
+// the next query sees the previous holder's committed receipt.
+async function lockProduct(tx: Prisma.TransactionClient, id: string) {
+  const [product] = await tx.$queryRaw<{sku:string}[]>(Prisma.sql`SELECT sku FROM "Product" WHERE id=${id} FOR UPDATE`);
+  if (!product) throw new ReceiptError("Không tìm thấy sản phẩm.");
+  return product.sku;
+}
+
+async function checkLimit(tx: Prisma.TransactionClient, id: string, sku: string, date: Date, qty: number, exclude?: string) {
+  const result = await capacity(tx, id, date, exclude);
+  if (qty > result.available) throw new ReceiptError(
+    sku + " ngày " + date.toISOString().slice(0,10) + " đã xuất " + result.gross +
+    ", đã hoàn/trả " + (result.hoan+result.tra) + ", còn được nhập " + result.available + ".");
+}
+
+export async function correctReturn(_: FormActionState, form: FormData): Promise<FormActionState> {
+  const admin = await requireAdmin();
+  const date = parseOutboundDate(form.get("day"));
+  const kind = form.get("kind");
+  const reason = String(form.get("reason") ?? "").trim();
+  if (!date || (kind !== "hoan" && kind !== "tra") || !reason)
+    return {status:"error", message:"Kiểm tra loại, ngày xuất và lý do sửa."};
+  try {
+    await prisma.$transaction(async tx => {
+      const id = String(form.get("id"));
+      const row = await tx.inventoryTransaction.findUnique({where:{id}});
+      if (!row?.originalSaleDate || row.type !== "MANUFACTURER_IN" || !row.inboundType)
+        throw new ReceiptError("Chỉ được sửa phiếu hoàn/trả mới.");
+      const sku = await lockProduct(tx,row.productId);
+      if(row.inboundType !== form.get("previousKind") || row.originalSaleDate.toISOString().slice(0,10) !== form.get("previousDay"))
+        throw new ReceiptError("Phiếu đã thay đổi. Vui lòng tải lại.");
+      await checkLimit(tx,row.productId,sku,date,row.quantity,id);
+      const changed = await tx.inventoryTransaction.updateMany({
+        where:{id, inboundType:String(form.get("previousKind")), originalSaleDate:parseOutboundDate(form.get("previousDay"))},
+        data:{inboundType:kind,originalSaleDate:date}
+      });
+      if (!changed.count) throw new ReceiptError("Phiếu đã thay đổi. Vui lòng tải lại.");
+      await tx.returnEdit.create({data:{transactionId:id,userId:admin.id,reason,
+        oldDate:row.originalSaleDate,newDate:date,oldKind:row.inboundType,newKind:kind}});
+    });
+  } catch (err) {
+    return {status:"error",message:err instanceof ReceiptError ? err.message : "Không thể lưu thay đổi."};
+  }
+  revalidatePath("/inbound");
+  revalidatePath("/warehouse-accounting");
+  return {status:"success",message:"Đã cập nhật đối soát."};
+}
+
 export async function createInboundBatchAction(
   _previousState: FormActionState,
   formData: FormData,
@@ -408,6 +486,7 @@ export async function createInboundBatchAction(
 
   try {
     parsed = inboundBatchSchema.parse({
+      key: formData.get("batchKey"),
       lines: rawLines,
     });
   } catch {
@@ -435,12 +514,19 @@ export async function createInboundBatchAction(
 
   try {
     await prisma.$transaction(async (tx) => {
-      for (const line of parsed.lines) {
+      const skus = new Map<string,string>();
+      for (const id of [...new Set(parsed.lines.map(line=>line.productId))].sort())
+        skus.set(id,await lockProduct(tx,id));
+      for (const [index,line] of parsed.lines.entries()) {
+        const originalSaleDate = parseOutboundDate(line.day);
+        if (line.kind === "supplier" ? line.day !== "" : !originalSaleDate)
+          throw new ReceiptError("Ngày xuất gốc không hợp lệ.");
+        if (originalSaleDate) await checkLimit(tx,line.productId,skus.get(line.productId)!,originalSaleDate,line.quantity);
         const note = toOptionalValue(line.note);
 
         await tx.inventoryTransaction.create({
           data: {
-            type: "MANUFACTURER_IN",
+            type: "MANUFACTURER_IN", inboundType:line.kind, originalSaleDate, receiptKey:parsed.key+"-"+index,
             productId: line.productId,
             quantity: line.quantity,
             note,
@@ -468,15 +554,16 @@ export async function createInboundBatchAction(
           },
         });
       }
-    });
-  } catch {
+    }, {timeout:30000});
+  } catch (err) {
     return {
       status: "error",
-      message: "inbound-submit-failed",
+      message: err instanceof ReceiptError ? err.message : "Không thể nhập. Kiểm tra phiếu trùng và tải lại lịch sử.",
     };
   }
 
   revalidatePath("/inbound");
+  revalidatePath("/warehouse-accounting");
   revalidatePath("/inventory");
   revalidatePath("/");
 

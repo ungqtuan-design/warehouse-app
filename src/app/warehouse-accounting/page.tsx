@@ -94,8 +94,8 @@ export default async function WarehouseAccountingPage({ searchParams }: { search
   const isNet = flow === "CUSTOMER_OUT";
   const isReturns = mode === "returns";
   const returnKind = report.ok ? filters.returnKind : "all";
-  const tableHeaders = isNet
-    ? [text.sku, text.product, text.accountingGrossQuantityShort, text.accountingReturnQuantityShort, text.accountingNetQuantityShort,
+  const tableHeaders = report.ok && (filters.daily||filters.detail)?report.breakdownHeaders:isNet
+    ? [text.sku, text.product, text.accountingGrossQuantityShort, "SL hoàn","SL trả", text.accountingNetQuantityShort,
       text.accountingCurrentCost, text.accountingGrossValue, text.accountingReturnValue, text.accountingNetValue]
     : isReturns
       ? [text.sku, text.product, text.accountingHoan, text.accountingTra, text.accountingTotalReturns, text.accountingCurrentCost, text.accountingReturnValue]
@@ -108,7 +108,7 @@ export default async function WarehouseAccountingPage({ searchParams }: { search
         <h1 className="text-2xl font-semibold text-slate-950">{text.warehouseAccounting}</h1>
         <p className="mt-2 text-sm text-slate-600">{text.accountingCostNote}</p>
         <AccountingTabs mode={mode} from={from} to={to} flow={flow} returnKind={returnKind} />
-        <form action="/warehouse-accounting" method="get" className="mt-5 grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_auto] xl:items-end">
+        <form key={JSON.stringify(params)} action="/warehouse-accounting" method="get" className="mt-5 grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_auto] xl:items-end">
           <input type="hidden" name="mode" value={mode} />
           {isReturns ? <>
             <input type="hidden" name="flow" value="RETURNS" />
@@ -133,6 +133,16 @@ export default async function WarehouseAccountingPage({ searchParams }: { search
           <label className="min-w-0 text-sm text-slate-600">{text.accountingTo}
             <input key={`to-${to}`} type="date" name="to" required defaultValue={to} className={`${control} [color-scheme:light]`} aria-describedby="accounting-date-hint" />
           </label>
+          {(isNet || isReturns) && <fieldset className="flex flex-wrap gap-4 text-sm sm:col-span-2">
+            <legend className="mb-2 text-slate-500">Hiển thị</legend>
+            <label><input type="radio" name="view" value="product" defaultChecked={!filters.daily&&!filters.detail}/> Theo sản phẩm</label>
+            <label><input type="radio" name="view" value={isNet?"daily":"detail"} defaultChecked={filters.daily||filters.detail}/> {isNet?"Theo ngày":"Chi tiết từng phiếu"}</label>
+            {isReturns && <>
+              <label><input type="radio" name="basis" value="receipt" defaultChecked={!filters.saleBasis}/> Theo ngày nhập</label>
+              <label><input type="radio" name="basis" value="sale" defaultChecked={filters.saleBasis}/> Theo ngày xuất gốc</label>
+            </>}
+          </fieldset>}
+          {isNet && <label className="text-sm text-slate-600">Lọc SKU<input name="sku" defaultValue={filters.sku} placeholder="Tất cả SKU" className={control}/></label>}
           <button type="submit" className="rounded-xl bg-slate-950 px-4 py-2 text-sm font-semibold text-white">{text.accountingApply}</button>
         </form>
         <p id="accounting-date-hint" className="mt-3 text-sm text-slate-500">{text.accountingDateHint}</p>
@@ -146,10 +156,11 @@ export default async function WarehouseAccountingPage({ searchParams }: { search
         {!report.ok && <p role="alert" className="mt-4 rounded-xl border border-slate-300 bg-rose-50 p-4 text-sm text-slate-900">{text[report.error]}</p>}
       </section>
       {report.ok && <>
-        {isNet ? <section className="grid gap-4 sm:grid-cols-3" aria-label={text.warehouseAccounting}>
+        {isNet ? <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label={text.warehouseAccounting}>
           {[
             { label: text.accountingGross, quantity: report.totalGrossQuantity, value: report.totalGrossValue },
-            { label: text.accountingReturns, quantity: report.totalReturnQuantity, value: report.totalReturnValue },
+            {label:text.accountingHoan,quantity:report.totalHoanQuantity,value:report.totalHoanValue},
+            {label:text.accountingTra,quantity:report.totalTraQuantity,value:report.totalTraValue},
             { label: text.accountingNet, quantity: report.totalNetQuantity, value: report.totalNetValue, net: true },
           ].map((card) => (
             <article key={card.label} aria-label={card.label}
@@ -173,10 +184,14 @@ export default async function WarehouseAccountingPage({ searchParams }: { search
           ))}
         </section>}
         <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+          {report.rows.some(r=>r.costPrice==="0.00") && <p role="alert" className="text-amber-800">Có sản phẩm chưa có giá vốn. Giá trị đang tính bằng 0.</p>}
           <div className="mb-4 flex justify-end">
             <a href={`/api/export/warehouse-accounting?${new URLSearchParams({
               mode: report.filters.mode, flow: report.filters.flow, from: report.filters.from, to: report.filters.to,
               ...(isReturns ? { returnKind: report.filters.returnKind } : {}),
+              ...(filters.daily?{view:"daily"}:filters.detail?{view:"detail"}:{}),
+              ...(filters.sku?{sku:filters.sku}:{}),
+              ...(isReturns&&filters.saleBasis?{basis:"sale"}:{}),
             })}`} className="rounded-xl bg-slate-950 px-4 py-2 text-sm font-semibold text-white">
               {text.accountingExport}
             </a>
@@ -191,12 +206,15 @@ export default async function WarehouseAccountingPage({ searchParams }: { search
               </tr></thead>
               <tbody className="divide-y divide-slate-200 bg-white">
                 {report.rows.length === 0 ? <tr><td colSpan={tableHeaders.length} className="px-4 py-10 text-center text-slate-500">{text.accountingEmpty}</td></tr>
+                  : filters.daily||filters.detail ? report.breakdown.map((row,i)=><tr key={i}>{Object.values(row).map((v,j)=>
+                    <td className="px-4 py-3 whitespace-nowrap text-right" key={j}>{typeof v==="number"?formatNumber(v):
+                      j>=(filters.daily?5:6)?formatAccountingMoney(v):j<(filters.daily?1:2)?v.split("-").reverse().join("/"):v}</td>)}</tr>)
                   : report.rows.map((row) => <tr key={row.id}>
                     <td className="px-4 py-3 font-medium text-slate-900">{row.sku}</td>
                     <td className="px-4 py-3 text-slate-900">{row.name}</td>
                     {isNet ? <>
                       <td className="px-4 py-3 text-right tabular-nums text-slate-600">{formatNumber(row.grossQuantity)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-slate-600">{formatNumber(row.returnQuantity)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-slate-600">{formatNumber(row.hoanQuantity)}</td><td className="px-4 py-3 text-right">{formatNumber(row.traQuantity)}</td>
                       <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-950">{formatNumber(row.netQuantity)}</td>
                     </> : isReturns ? <>
                       <td className="px-4 py-3 text-right tabular-nums text-slate-600">{formatNumber(row.hoanQuantity)}</td>

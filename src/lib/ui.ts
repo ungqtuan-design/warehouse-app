@@ -70,7 +70,7 @@ export const uiText = {
   accountingReturnValue: "Giá trị hoàn/trả",
   accountingNetValue: "Giá trị ròng",
   accountingNetNote: "Xuất ròng = Tổng xuất bán - Hàng hoàn/trả trong cùng khoảng thời gian.",
-  accountingPeriodNote: "Hàng hoàn/trả được tính vào kỳ nhận lại hàng, không phụ thuộc ngày bán ban đầu. Xuất ròng có thể âm.",
+  accountingPeriodNote: "Giá vốn giảm theo ngày xuất gốc. Phiếu cũ thiếu ngày gốc vẫn trừ theo ngày nhập, nên số liệu các kỳ cũ có thể chưa phản ánh đúng ngày bán.",
   accountingSupplierNote: "Nhập từ NCC không bao gồm hàng hoàn/trả và nhập điều chỉnh.",
   accountingDateHint: "Tối đa 60 ngày lịch, tính cả ngày đầu và ngày cuối. Ngày theo giờ Việt Nam (UTC+07).",
   accountingCostNote: "Giá trị được tính theo giá vốn hiện tại của sản phẩm.",

@@ -13,6 +13,10 @@ export type AccountingFilters = {
   returnKind: AccountingReturnKind;
   from: string;
   to: string;
+  daily:boolean;
+  saleBasis:boolean;
+  detail:boolean;
+  sku:string;
   start: Date;
   endExclusive: Date;
 };
@@ -52,6 +56,8 @@ export function parseAccountingFilters(params: AccountingParams, now = new Date(
       (mode !== "returns" && params.returnKind !== undefined)) {
     return { ok: false, error: "accountingInvalidParameters" };
   }
+  if ((params.view && !["daily","product","detail"].includes(String(params.view))) ||
+      (params.basis && !["sale","receipt"].includes(String(params.basis)))) return {ok:false,error:"accountingInvalidParameters"};
   const today = vietnamDateString(now);
   const from = params.from ?? `${today.slice(0, 7)}-01`;
   const to = params.to ?? today;
@@ -68,14 +74,14 @@ export function parseAccountingFilters(params: AccountingParams, now = new Date(
   // final business date via an exclusive next-day boundary.
   const start = new Date(first.getTime() - VIETNAM_OFFSET_MS);
   const endExclusive = new Date(last.getTime() + DAY_MS - VIETNAM_OFFSET_MS);
-  return { ok: true, filters: { mode, flow, returnKind, from, to, start, endExclusive } };
+  return { ok: true, filters: { mode, flow, returnKind, from, to, start, endExclusive, daily:flow==="CUSTOMER_OUT" && params.view==="daily", detail:mode==="returns" && params.view==="detail", saleBasis:flow==="CUSTOMER_OUT" || (mode==="returns" && params.basis==="sale"), sku:flow==="CUSTOMER_OUT"?String(params.sku??"").trim():"" } };
 }
 
 const RETURN_NOTES = { hoan: "hàng hoàn", tra: "hàng trả" } as const;
 const ADJUSTMENT_NOTE = "nhập điều chỉnh";
 // Match String.trim() whitespace, including non-breaking spaces pasted from Excel.
 const NOTE_WHITESPACE = " \t\n\r\f\v\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
-type InboundAggregate = { productId: string; quantity: bigint; hoanQuantity: bigint; traQuantity: bigint };
+type InboundAggregate = { day:string; received:string; original:string|null; productId: string; quantity: bigint; hoanQuantity: bigint; traQuantity: bigint };
 
 async function getClassifiedInbound(filters: AccountingFilters) {
   const supplierOnly = filters.flow === "MANUFACTURER_IN";
@@ -86,24 +92,67 @@ async function getClassifiedInbound(filters: AccountingFilters) {
 
   // Classification and aggregation stay in Postgres. Only exact labels after
   // trimming whitespace and lowercasing match; other free text is not guessed.
-  // Returns belong to the receipt period, regardless of the original sale date.
+  const dates = filters.saleBasis ? Prisma.sql`(
+      (t."originalSaleDate" IS NULL AND t."createdAt" >= ${filters.start} AND t."createdAt" < ${filters.endExclusive})
+      OR t."originalSaleDate" BETWEEN ${filters.from}::date AND ${filters.to}::date)`
+    : Prisma.sql`t."createdAt" >= ${filters.start} AND t."createdAt" < ${filters.endExclusive}`;
+  const extra = filters.daily ? Prisma.sql`, COALESCE(original,received) AS day`
+    : filters.detail ? Prisma.sql`, received,original` : Prisma.empty;
+  const group = filters.daily ? Prisma.sql`, COALESCE(original,received)`
+    : filters.detail ? Prisma.sql`, received,original,"normalizedNote",id` : Prisma.empty;
   return prisma.$queryRaw<InboundAggregate[]>(Prisma.sql`
     WITH classified AS (
       SELECT t."productId", t.quantity,
-        lower(btrim(COALESCE(t.note, ''), ${NOTE_WHITESPACE})) AS "normalizedNote"
+        t.id,(t."createdAt"+interval '7 hours')::date::text AS received,t."originalSaleDate"::text AS original,
+        CASE t."inboundType" WHEN 'hoan' THEN ${RETURN_NOTES.hoan} WHEN 'tra' THEN ${RETURN_NOTES.tra}
+          WHEN 'supplier' THEN '' ELSE lower(btrim(COALESCE(t.note, ''), ${NOTE_WHITESPACE})) END AS "normalizedNote"
       FROM "InventoryTransaction" t
       JOIN "Location" destination ON destination.id = t."destinationLocationId"
       WHERE t.type = 'MANUFACTURER_IN' AND destination.code = 'KHO_TONG'
-        AND t."createdAt" >= ${filters.start} AND t."createdAt" < ${filters.endExclusive}
+        AND ${dates}
         ${supplierOnly ? Prisma.sql`AND t."sourceLocationId" IS NULL` : Prisma.empty}
     )
-    SELECT "productId", SUM(quantity) AS quantity,
+    SELECT "productId" ${extra}, SUM(quantity) AS quantity,
       COALESCE(SUM(quantity) FILTER (WHERE "normalizedNote" = ${RETURN_NOTES.hoan}), 0) AS "hoanQuantity",
       COALESCE(SUM(quantity) FILTER (WHERE "normalizedNote" = ${RETURN_NOTES.tra}), 0) AS "traQuantity"
     FROM classified
     WHERE ${noteFilter}
-    GROUP BY "productId"
+    GROUP BY "productId" ${group}
   `);
+}
+
+async function dailySales(filters:AccountingFilters){
+  return prisma.$queryRaw<{productId:string;day:string;quantity:bigint}[]>(Prisma.sql`
+    SELECT t."productId", COALESCE(t."outboundDate",(t."createdAt"+interval '7 hours')::date)::text AS day,
+      sum(t.quantity) AS quantity
+    FROM "InventoryTransaction" t JOIN "Location" l ON l.id=t."sourceLocationId"
+    WHERE t.type='CUSTOMER_OUT' AND l.code='KHO_LE' AND t."destinationLocationId" IS NULL
+      AND COALESCE(t."outboundDate",(t."createdAt"+interval '7 hours')::date) BETWEEN ${filters.from}::date AND ${filters.to}::date
+    GROUP BY 1,2`);
+}
+
+function dailyTotals(products:{id:string;costPrice:Prisma.Decimal}[], sales:Awaited<ReturnType<typeof dailySales>>, inbound:InboundAggregate[]){
+  const costs=new Map(products.map(p=>[p.id,new Money(p.costPrice.toString())]));
+  const days=new Map<string,{gross:number;hoan:number;tra:number;grossValue:Prisma.Decimal;hoanValue:Prisma.Decimal;traValue:Prisma.Decimal}>();
+  function add(day:string,id:string,kind:"gross"|"hoan"|"tra",quantity:number){
+    const cost=costs.get(id);
+    if(!cost)return;
+    const row=days.get(day)??{gross:0,hoan:0,tra:0,grossValue:new Money(0),hoanValue:new Money(0),traValue:new Money(0)};
+    row[kind]+=quantity;
+    const key=`${kind}Value` as const;
+    row[key]=row[key].add(cost.mul(quantity));
+    days.set(day,row);
+  }
+  for(const sale of sales)add(sale.day,sale.productId,"gross",Number(sale.quantity));
+  for(const r of inbound){
+    add(r.day,r.productId,"hoan",Number(r.hoanQuantity));
+    add(r.day,r.productId,"tra",Number(r.traQuantity));
+  }
+  return [...days].sort(([a],[b])=>a.localeCompare(b)).map(([day,r])=>({
+    "Ngày xuất":day,"SL xuất":r.gross,"SL hoàn":r.hoan,"SL trả":r.tra,"SL ròng":r.gross-r.hoan-r.tra,
+    "Giá trị xuất":r.grossValue.toFixed(2),"Giảm hoàn":r.hoanValue.toFixed(2),"Giảm trả":r.traValue.toFixed(2),
+    "Giá vốn ròng":r.grossValue.sub(r.hoanValue).sub(r.traValue).toFixed(2)
+  }));
 }
 
 export async function getWarehouseAccountingReport(params: AccountingParams, now = new Date()) {
@@ -117,8 +166,8 @@ export async function getWarehouseAccountingReport(params: AccountingParams, now
   const routeWhere: Prisma.InventoryTransactionWhereInput = isNet
     ? { sourceLocation: { code: "KHO_LE" }, destinationLocationId: null }
     : { sourceLocation: { code: "KHO_TONG" }, destinationLocation: { code: "KHO_LE" } };
-  const [grouped, inbound, undatedTransactionCount] = await Promise.all([
-    filters.flow === "TRANSFER" || isNet ? prisma.inventoryTransaction.groupBy({
+  const [grouped, inbound, undatedTransactionCount,sales] = await Promise.all([
+    filters.flow === "TRANSFER" || (isNet && !filters.daily) ? prisma.inventoryTransaction.groupBy({
       by: ["productId"],
       where: {
         type: isNet ? "CUSTOMER_OUT" : "TRANSFER",
@@ -137,17 +186,23 @@ export async function getWarehouseAccountingReport(params: AccountingParams, now
     outboundFlow ? prisma.inventoryTransaction.count({
       where: { type: isNet ? "CUSTOMER_OUT" : "TRANSFER", outboundDate: null, ...routeWhere },
     }) : 0,
+    filters.daily ? dailySales(filters) : [],
   ]);
   const quantities = new Map(filters.flow === "MANUFACTURER_IN"
     ? inbound.map((row) => [row.productId, Number(row.quantity)])
     : grouped.map((row) => [row.productId, row._sum.quantity ?? 0]));
-  const returns = new Map((isNet || isReturns ? inbound : []).map((row) => [row.productId, {
-    hoan: Number(row.hoanQuantity), tra: Number(row.traQuantity),
-  }]));
+  for(const sale of sales) quantities.set(sale.productId,(quantities.get(sale.productId)??0)+Number(sale.quantity));
+  const returns = new Map<string,{hoan:number;tra:number}>();
+  for(const r of isNet||isReturns?inbound:[]){
+    const value=returns.get(r.productId)??{hoan:0,tra:0};
+    value.hoan+=Number(r.hoanQuantity);
+    value.tra+=Number(r.traQuantity);
+    returns.set(r.productId,value);
+  }
   const productIds = [...new Set([...quantities.keys(), ...returns.keys()])].filter((id) =>
     !isNet || (quantities.get(id) ?? 0) > 0 || (returns.get(id)?.hoan ?? 0) + (returns.get(id)?.tra ?? 0) > 0);
   const products = productIds.length === 0 ? [] : await prisma.product.findMany({
-    where: { id: { in: productIds } },
+    where: { id: { in: productIds }, ...(filters.sku?{sku:{equals:filters.sku,mode:"insensitive" as const}}:{}) },
     select: { id: true, sku: true, name: true, costPrice: true },
     orderBy: [{ sku: "asc" }],
   });
@@ -177,10 +232,24 @@ export async function getWarehouseAccountingReport(params: AccountingParams, now
     totalReturnValue = totalReturnValue.add(returnValue);
     return { id: product.id, sku: product.sku, name: product.name, quantity,
       costPrice: cost.toFixed(2), value: value.toFixed(2),
+      hoanValue:cost.mul(hoanQuantity).toFixed(2),traValue:cost.mul(traQuantity).toFixed(2),
       grossQuantity, hoanQuantity, traQuantity, returnQuantity, netQuantity,
       grossValue: grossValue.toFixed(2), returnValue: returnValue.toFixed(2), netValue: netValue.toFixed(2) };
   });
-  return { ok: true as const, filters, rows, undatedTransactionCount, totalQuantity, totalValue: totalValue.toFixed(2),
+  const byId=new Map(products.map(p=>[p.id,p]));
+  const details=filters.detail ? inbound.map(r=>{
+    const p=byId.get(r.productId)!;
+    return {"Ngày nhập":r.received,"Ngày xuất gốc":r.original??"Chưa có",SKU:p.sku,"Sản phẩm":p.name,
+      "Loại":Number(r.hoanQuantity)?"Hàng hoàn":"Hàng trả","Số lượng":Number(r.quantity),
+      "Giá vốn hiện tại":p.costPrice.toFixed(2),"Giá trị giảm trừ":new Money(p.costPrice.toString()).mul(Number(r.quantity)).toFixed(2)};
+  }).sort((a,b)=>b["Ngày nhập"].localeCompare(a["Ngày nhập"])) : [];
+  const breakdown = filters.daily ? dailyTotals(products,sales,inbound) : details;
+  const breakdownHeaders=filters.daily?["Ngày xuất","SL xuất","SL hoàn","SL trả","SL ròng","Giá trị xuất","Giảm hoàn","Giảm trả","Giá vốn ròng"]
+    :["Ngày nhập","Ngày xuất gốc","SKU","Sản phẩm","Loại","Số lượng","Giá vốn hiện tại","Giá trị giảm trừ"];
+  const totalHoanQuantity=rows.reduce((n,r)=>n+r.hoanQuantity,0);
+  const hoanAmount=rows.reduce((n,r)=>n.add(r.hoanValue),new Money(0));
+  return { ok: true as const, filters, rows, breakdown,breakdownHeaders,totalHoanQuantity,totalHoanValue:hoanAmount.toFixed(2),
+    totalTraQuantity:totalReturnQuantity-totalHoanQuantity,totalTraValue:totalReturnValue.sub(hoanAmount).toFixed(2), undatedTransactionCount, totalQuantity, totalValue: totalValue.toFixed(2),
     totalGrossQuantity, totalReturnQuantity, totalNetQuantity: totalGrossQuantity - totalReturnQuantity,
     totalGrossValue: totalGrossValue.toFixed(2), totalReturnValue: totalReturnValue.toFixed(2),
     totalNetValue: totalGrossValue.sub(totalReturnValue).toFixed(2) };
